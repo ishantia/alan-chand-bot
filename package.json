@@ -1,0 +1,13 @@
+{
+  "name": "alan-chand-bot",
+  "version": "1.0.0",
+  "description": "Telegram bot hosted on Cloudflare Workers for instant currency & gold prices",
+  "main": "src/index.js",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "wrangler": "^3.0.0"
+  }
+}

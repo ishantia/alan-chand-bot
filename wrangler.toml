@@ -1,0 +1,12 @@
+name = "gold-price-telegram-bot"
+main = "worker.js"
+compatibility_date = "2024-09-01"
+
+# مقادیر id و preview_id را بعد از ساخت namespace با دستور زیر جای‌گذاری کنید:
+# npx wrangler kv namespace create USER_STORE
+kv_namespaces = [
+  { binding = "USER_STORE", id = "REPLACE_WITH_KV_NAMESPACE_ID", preview_id = "REPLACE_WITH_PREVIEW_ID" }
+]
+
+# متغیرهای محیطی حساس (BOT_TOKEN, KEEPALIVE_TOKEN) را با wrangler secret ست کنید،
+# نه در این فایل — به بخش راهنمای کانفیگ در پاسخ مراجعه کنید.
