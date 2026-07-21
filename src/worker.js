@@ -2,7 +2,7 @@
  * ربات تلگرام نرخ ارز و طلا — Cloudflare Worker (ES Modules)
  * ----------------------------------------------------------
  * - وب‌هوک تلگرام: POST /webhook
- * - پخش همگانی توسط UptimeRobot: GET /cron?token=YOUR_KEEPALIVE_TOKEN
+ * - پخش همگانی توسط UptimeRobot: GET/HEAD /cron?token=YOUR_KEEPALIVE_TOKEN
  *
  * Environment Variables:
  *   BOT_TOKEN        توکن ربات تلگرام
@@ -12,8 +12,42 @@
  *   USER_STORE       ذخیره chat_id کاربران
  */
 
-const TGJU_API_URL =
-  "https://api.tgju.org/v1/widget/tmp?keys=137121,137122,391292,137138,137139,137140,137141,137203,137205,137206,137225";
+/**
+ * تنظیمات کامل آیتم‌ها. ترتیب این آرایه دقیقاً باید با ترتیب کلیدها در
+ * TGJU_API_KEYS یکی باشد، چون تطبیق هر آیتم با پاسخ API بر اساس
+ * اندیس (index) در آرایه انجام می‌شود (نه شناسه‌ی برگشتی از API).
+ *
+ * toman: true یعنی مقدار خام API (که به ریال است) بر ۱۰ تقسیم می‌شود تا تومان شود.
+ * decimals: تعداد رقم اعشار برای نمایش (پیش‌فرض ۰).
+ */
+const ITEMS_CONFIG = [
+  // --- ارزها ---
+  { key: "137203", icon: "🇺🇸", label: "دلار آمریکا", unit: "تومان", toman: true, decimals: 0, section: "currency" },
+  { key: "137205", icon: "🇪🇺", label: "یورو اروپا", unit: "تومان", toman: true, decimals: 0, section: "currency" },
+  { key: "137207", icon: "🇬🇧", label: "پوند انگلیس", unit: "تومان", toman: true, decimals: 0, section: "currency" },
+  { key: "137223", icon: "🇨🇭", label: "فرانک سوئیس", unit: "تومان", toman: true, decimals: 0, section: "currency" },
+  { key: "137221", icon: "🇨🇦", label: "دلار کانادا", unit: "تومان", toman: true, decimals: 0, section: "currency" },
+  { key: "137225", icon: "🇹🇷", label: "لیر ترکیه", unit: "تومان", toman: true, decimals: 0, section: "currency" },
+  { key: "137214", icon: "🇷🇺", label: "روبل روسیه", unit: "تومان", toman: true, decimals: 0, section: "currency" },
+  { key: "137228", icon: "🇮🇳", label: "روپیه هند", unit: "تومان", toman: true, decimals: 0, section: "currency" },
+  { key: "137222", icon: "🇨🇳", label: "یوان چین", unit: "تومان", toman: true, decimals: 0, section: "currency" },
+  { key: "137217", icon: "🇮🇶", label: "دینار عراق", unit: "تومان", toman: true, decimals: 0, section: "currency" },
+  { key: "137206", icon: "🇦🇪", label: "درهم امارات", unit: "تومان", toman: true, decimals: 0, section: "currency" },
+  // --- طلا و سکه ---
+  { key: "137137", icon: "•", label: "سکه", unit: "تومان", toman: true, decimals: 0, section: "gold" },
+  { key: "137120", icon: "•", label: "هر مثقال طلا", unit: "تومان", toman: true, decimals: 0, section: "gold" },
+  { key: "137121", icon: "•", label: "هر گرم طلا 18 عیار 750", unit: "تومان", toman: true, decimals: 0, section: "gold" },
+  // --- ارزهای دیجیتال ---
+  { key: "398110", icon: "💵", label: "تتر", unit: "تومان", toman: true, decimals: 0, section: "crypto" },
+  { key: "398096", icon: "💰", label: "بیت کوین", unit: "دلار", toman: false, decimals: 2, section: "crypto" },
+  { key: "398097", icon: "💰", label: "اتریوم", unit: "دلار", toman: false, decimals: 2, section: "crypto" },
+  { key: "764637", icon: "💰", label: "تون‌کوین", unit: "دلار", toman: false, decimals: 2, section: "crypto" },
+];
+
+const CODE_VERSION = "v4-key-sorted-fix-2026-07-21";
+
+const TGJU_API_URL = `https://api.tgju.org/v1/widget/tmp?keys=${ITEMS_CONFIG.map((i) => i.key).join(",")}`;
+
 
 const TGJU_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
@@ -31,68 +65,156 @@ function toPersianDigits(input) {
   return String(input).replace(/[0-9]/g, (d) => persian[Number(d)]);
 }
 
-/**
- * جداکننده سه‌رقمی (کاماگذاری) + تبدیل به ارقام فارسی
- * ورودی می‌تواند رشته یا عدد باشد (ممکن است شامل اعشار یا علامت منفی باشد)
- */
-function formatPrice(value) {
+/** کاماگذاری سه‌رقمی با ارقام لاتین + پشتیبانی از رقم اعشار و تقسیم بر ۱۰ (ریال به تومان) */
+function formatPriceLatin(value, divideByTen, decimals) {
   if (value === null || value === undefined || value === "") return "-";
 
-  // فقط ارقام، نقطه اعشار و علامت منفی را نگه می‌داریم
   const cleaned = String(value).replace(/[^\d.-]/g, "");
-  const num = Number(cleaned);
-  if (Number.isNaN(num)) return toPersianDigits(String(value));
+  let num = Number(cleaned);
+  if (Number.isNaN(num)) return String(value);
+
+  if (divideByTen) num = num / 10;
 
   const negative = num < 0;
-  const absNum = Math.abs(num);
-
-  // جداسازی بخش صحیح و اعشاری
-  const parts = absNum.toString().split(".");
-  let intPart = parts[0];
-  const decPart = parts[1];
-
-  // کاماگذاری سه‌رقمی
+  const fixed = Math.abs(num).toFixed(decimals || 0);
+  let [intPart, decPart] = fixed.split(".");
   intPart = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
   let result = intPart + (decPart ? "." + decPart : "");
   if (negative) result = "-" + result;
-
-  return toPersianDigits(result);
+  return result;
 }
 
-/** فرمت زمان به تاریخ/ساعت شمسی-عددی با ارقام فارسی (بر اساس timestamp یونیکس یا رشته) */
-function formatUpdatedTime(value) {
-  let date;
-  if (!value) {
-    date = new Date();
-  } else if (typeof value === "number" || /^\d+$/.test(String(value))) {
-    // timestamp به ثانیه یا میلی‌ثانیه
-    const num = Number(value);
-    date = new Date(num > 1e12 ? num : num * 1000);
+/**
+ * تبدیل تاریخ میلادی به شمسی (جلالی) — الگوریتم خودکفا، استفاده به‌عنوان fallback
+ * در صورتی که Intl.DateTimeFormat با تقویم فارسی در دسترس نباشد.
+ */
+function gregorianToJalaliFallback(gy, gm, gd) {
+  const g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+  let jy;
+  if (gy > 1600) {
+    jy = 979;
+    gy -= 1600;
   } else {
-    date = new Date(value);
-    if (Number.isNaN(date.getTime())) date = new Date();
+    jy = 0;
+    gy -= 621;
   }
-
-  const pad = (n) => String(n).padStart(2, "0");
-  const hh = pad(date.getUTCHours());
-  const mm = pad(date.getUTCMinutes());
-  const ss = pad(date.getUTCSeconds());
-  const yyyy = date.getUTCFullYear();
-  const mo = pad(date.getUTCMonth() + 1);
-  const dd = pad(date.getUTCDate());
-
-  return toPersianDigits(`${hh}:${mm}:${ss} - ${yyyy}-${mo}-${dd}`);
+  const gy2 = gm > 2 ? gy + 1 : gy;
+  let days =
+    365 * gy +
+    Math.floor((gy2 + 3) / 4) -
+    Math.floor((gy2 + 99) / 100) +
+    Math.floor((gy2 + 399) / 400) -
+    80 +
+    gd +
+    g_d_m[gm - 1];
+  jy += 33 * Math.floor(days / 12053);
+  days %= 12053;
+  jy += 4 * Math.floor(days / 1461);
+  days %= 1461;
+  if (days > 365) {
+    jy += Math.floor((days - 1) / 365);
+    days = (days - 1) % 365;
+  }
+  let jm, jd;
+  if (days < 186) {
+    jm = 1 + Math.floor(days / 31);
+    jd = 1 + (days % 31);
+  } else {
+    jm = 7 + Math.floor((days - 186) / 30);
+    jd = 1 + ((days - 186) % 30);
+  }
+  const PERSIAN_WEEKDAYS = { 0: "یکشنبه", 1: "دوشنبه", 2: "سه‌شنبه", 3: "چهارشنبه", 4: "پنجشنبه", 5: "جمعه", 6: "شنبه" };
+  const PERSIAN_MONTHS = ["", "فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"];
+  const utcDate = new Date(Date.UTC(gy, gm - 1, gd));
+  return {
+    weekday: PERSIAN_WEEKDAYS[utcDate.getUTCDay()],
+    monthName: PERSIAN_MONTHS[jm],
+    jy,
+    jd,
+  };
 }
 
-/** دریافت و پارس داده از API tgju */
+/**
+ * تاریخ و ساعت *فعلی* به وقت تهران، به تقویم شمسی — همیشه لحظه‌ی واقعیِ اجرا را برمی‌گرداند
+ * (نه زمان API). ترجیحاً از Intl (که در Cloudflare Workers با ICU کامل در دسترس است) استفاده
+ * می‌شود؛ در صورت بروز خطا به الگوریتم دستی fallback می‌کند.
+ */
+function getCurrentTehranJalaliHeader() {
+  const now = new Date();
+
+  try {
+    const dtf = new Intl.DateTimeFormat("fa-IR-u-ca-persian-nu-latn", {
+      timeZone: "Asia/Tehran",
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+
+    const parts = dtf.formatToParts(now);
+    const get = (type) => parts.find((p) => p.type === type)?.value ?? "";
+
+    const weekday = get("weekday");
+    const day = get("day");
+    const month = get("month");
+    const year = get("year");
+    let hour = get("hour");
+    const minute = get("minute");
+    if (hour === "24") hour = "00";
+
+    return {
+      dateLine: `${toPersianDigits(day)} ${month} ${toPersianDigits(year)}`,
+      weekday,
+      timeLine: `${toPersianDigits(hour)}:${toPersianDigits(minute)}`,
+    };
+  } catch (e) {
+    // --- Fallback: محاسبه دستی در صورت نبود پشتیبانی Intl از تقویم فارسی ---
+    const iranMs = now.getTime() + 3.5 * 3600 * 1000;
+    const d = new Date(iranMs);
+    const gy = d.getUTCFullYear();
+    const gm = d.getUTCMonth() + 1;
+    const gd = d.getUTCDate();
+    const { weekday, monthName, jy, jd } = gregorianToJalaliFallback(gy, gm, gd);
+    const pad = (n) => String(n).padStart(2, "0");
+
+    return {
+      dateLine: `${toPersianDigits(jd)} ${monthName} ${toPersianDigits(jy)}`,
+      weekday,
+      timeLine: toPersianDigits(`${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`),
+    };
+  }
+}
+
+/** دریافت و پارس داده از API tgju
+ *
+ * نکته مهم: پاسخ tgju آیتم‌ها را بر اساس ترتیب درخواستی کلیدها برنمی‌گرداند؛
+ * بلکه همیشه بر اساس شماره کلید به‌صورت صعودی مرتب می‌کند. بنابراین ابتدا
+ * کلیدها را صعودی مرتب می‌کنیم تا با پاسخ API هم‌تراز شوند، سپس با استفاده
+ * از مقدار کلید (نه موقعیت در URL) قیمت درست را به هر آیتم نسبت می‌دهیم.
+ */
 async function fetchPrices() {
-  const response = await fetch(TGJU_API_URL, {
-    headers: {
-      "User-Agent": TGJU_USER_AGENT,
-      Accept: "application/json,text/plain,*/*",
-    },
-  });
+  // پارامتر ضدِ-کش برای جلوگیری از دریافت پاسخ تکراری/کش‌شده
+  const bustedUrl = `${TGJU_API_URL}&_=${Date.now()}`;
+
+  let response;
+  try {
+    response = await fetch(bustedUrl, {
+      method: "GET",
+      cf: { cacheTtl: 0, cacheEverything: false },
+      headers: {
+        "User-Agent": TGJU_USER_AGENT,
+        Accept: "application/json,text/plain,*/*",
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+      },
+    });
+  } catch (e) {
+    throw new Error(`tgju API fetch failed: ${e.message}`);
+  }
 
   if (!response.ok) {
     throw new Error(`tgju API error: HTTP ${response.status}`);
@@ -105,42 +227,61 @@ async function fetchPrices() {
     throw new Error("tgju API: unexpected response shape (indicators missing)");
   }
 
-  return indicators.map((item) => ({
-    title: item.title ?? "نامشخص",
-    price: formatPrice(item.p),
-    high: formatPrice(item.h),
-    low: formatPrice(item.l),
-    updatedAt: formatUpdatedTime(item.updated_at ?? item.t),
+  // کلیدها را صعودی مرتب می‌کنیم تا با ترتیب واقعی پاسخ API هم‌تراز شوند
+  const sortedConfigs = [...ITEMS_CONFIG].sort((a, b) => Number(a.key) - Number(b.key));
+
+  const priceByKey = {};
+  sortedConfigs.forEach((config, index) => {
+    const raw = indicators[index];
+    priceByKey[config.key] = raw ? formatPriceLatin(raw.p, config.toman, config.decimals) : "-";
+  });
+
+  // خروجی نهایی را به همان ترتیب نمایشیِ اصلی ITEMS_CONFIG برمی‌گردانیم
+  return ITEMS_CONFIG.map((config) => ({
+    ...config,
+    price: priceByKey[config.key] ?? "-",
   }));
 }
 
-/** ساخت متن پیام نهایی قیمت‌ها */
+/** ساخت متن پیام نهایی قیمت‌ها مطابق قالب درخواستی */
 function buildPriceMessage(items) {
-  const now = formatUpdatedTime(Date.now() / 1000);
+  const { dateLine, weekday, timeLine } = getCurrentTehranJalaliHeader();
 
   const lines = [
-    "📊 *لیست قیمت‌های لحظه‌ای*",
-    `⏱ *زمان بروزرسانی:* ${now}`,
-    "__________________________________",
+    "◄ نرخ ارز و طلا در بازار آزاد :",
+    "",
+    `• تاریخ : ${weekday} ${dateLine}`,
+    `• ساعت : ${timeLine}`,
     "",
   ];
 
-  for (const item of items) {
-    lines.push(`🔹 *${escapeMarkdown(item.title)}*`);
-    lines.push(`💰 قیمت فعلی: ${item.price} ریال`);
-    lines.push(`📈 بالاترین: ${item.high} | 📉 پایین‌ترین: ${item.low}`);
+  const currencyItems = items.filter((i) => i.section === "currency");
+  const goldItems = items.filter((i) => i.section === "gold");
+  const cryptoItems = items.filter((i) => i.section === "crypto");
+
+  for (const item of currencyItems) {
+    lines.push(`\u200F${item.icon} ${item.label} : ${item.price} ${item.unit}`);
+  }
+
+  lines.push("~ ~ ~ ~ ~ ~");
+
+  for (const item of goldItems) {
+    lines.push(`\u200F${item.icon} ${item.label} : ${item.price} ${item.unit}`);
+  }
+
+  if (cryptoItems.length > 0) {
+    lines.push("~ ~ ~ ~ ~ ~");
+    lines.push("◄ قیمت ارزهای دیجیتال:");
     lines.push("");
+    for (const item of cryptoItems) {
+      lines.push(`\u200F${item.icon}  ${item.label} : ${item.price} ${item.unit}`);
+    }
   }
 
   return lines.join("\n").trim();
 }
 
-/** جلوگیری از شکستن فرمت Markdown تلگرام در صورت وجود کاراکترهای خاص در عنوان */
-function escapeMarkdown(text) {
-  return String(text).replace(/([_*[\]()~`>#+\-=|{}.!])/g, "\\$1");
-}
-
-/** ارسال پیام به یک chat_id مشخص از طریق Telegram Bot API */
+/** ارسال پیام به یک chat_id مشخص از طریق Telegram Bot API (متن ساده، بدون parse_mode) */
 async function sendTelegramMessage(botToken, chatId, text) {
   const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
   const res = await fetch(url, {
@@ -149,7 +290,6 @@ async function sendTelegramMessage(botToken, chatId, text) {
     body: JSON.stringify({
       chat_id: chatId,
       text,
-      parse_mode: "Markdown",
     }),
   });
 
@@ -203,7 +343,6 @@ async function handleWebhook(request, env) {
   const text = message?.text ?? "";
 
   if (!chatId) {
-    // آپدیت‌هایی که پیام معمولی ندارند (مثل callback_query) نادیده گرفته می‌شوند
     return new Response("OK", { status: 200 });
   }
 
@@ -242,9 +381,6 @@ async function handleCronBroadcast(request, env) {
   const token = url.searchParams.get("token");
   const isHead = request.method === "HEAD";
 
-  // برای متد HEAD طبق استاندارد HTTP نباید بدنه‌ای در پاسخ باشد،
-  // اما منطق کامل پخش قیمت‌ها همچنان باید اجرا شود (چون UptimeRobot
-  // در پلن رایگان فقط درخواست HEAD می‌فرستد).
   const respond = (bodyObj, status) =>
     new Response(isHead ? null : JSON.stringify(bodyObj), {
       status,
@@ -288,6 +424,7 @@ async function handleCronBroadcast(request, env) {
       success: true,
       broadcast_count: successCount,
       total_users: chatIds.length,
+      version: CODE_VERSION,
     },
     200
   );
